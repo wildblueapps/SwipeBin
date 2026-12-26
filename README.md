@@ -1,6 +1,7 @@
 # SwipeBin
 
 A minimal, ad-free, Tinder-style photo and video cleaner for Android. Runs 100% locally on your device—no accounts, no tracking, no subscriptions.
+Includes drill to folders and a back/undo button and all media is sent to recycle bin just in case.
 
 ## Download & Install (Android)
 1. Go to **[Releases](https://github.com/wildblueapps/SwipeBin/releases/latest)** and download the latest `.apk` file.
