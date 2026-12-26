@@ -30,7 +30,8 @@ data class MediaItem(
     val bucketName: String,
     val type: MediaType,
     val dateAddedSeconds: Long,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val sizeBytes: Long = 0L
 )
 
 object MediaRepository {
@@ -66,6 +67,7 @@ object MediaRepository {
                 MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
                 MediaStore.MediaColumns.DATE_ADDED,
                 MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.SIZE,
                 MediaStore.Video.VideoColumns.DURATION
             )
         } else {
@@ -73,7 +75,8 @@ object MediaRepository {
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
                 MediaStore.MediaColumns.DATE_ADDED,
-                MediaStore.MediaColumns.DATE_MODIFIED
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.SIZE
             )
         }
 
@@ -96,6 +99,7 @@ object MediaRepository {
             val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
             val dateAddedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
             val dateModifiedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+            val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
             val durationCol = if (type == MediaType.VIDEO) {
                 cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION)
             } else {
@@ -111,6 +115,12 @@ object MediaRepository {
                 val dateModified = if (dateModifiedCol >= 0) cursor.getLong(dateModifiedCol) else 0L
                 val timestamp = if (dateAdded > 0L) dateAdded else dateModified
 
+                val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) {
+                    cursor.getLong(sizeCol).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+
                 val duration = if (durationCol >= 0) cursor.getLong(durationCol) else 0L
                 val contentUri = ContentUris.withAppendedId(collectionUri, id)
 
@@ -121,7 +131,8 @@ object MediaRepository {
                         bucketName = bucket,
                         type = type,
                         dateAddedSeconds = timestamp,
-                        durationMs = duration
+                        durationMs = duration,
+                        sizeBytes = sizeBytes
                     )
                 )
             }
