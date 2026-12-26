@@ -16,6 +16,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -109,6 +114,7 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.abs
 
 private enum class SwipeDirection {
@@ -186,6 +192,19 @@ private fun hasMediaPermission(context: Context): Boolean {
             context,
             Manifest.permission.READ_EXTERNAL_STORAGE
         ) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    val safeBytes = bytes.coerceAtLeast(0L)
+    val kb = 1_024.0
+    val mb = kb * 1_024.0
+    val gb = mb * 1_024.0
+    return when {
+        safeBytes >= gb -> String.format(Locale.getDefault(), "%.1f GB", safeBytes / gb)
+        safeBytes >= mb -> String.format(Locale.getDefault(), "%.1f MB", safeBytes / mb)
+        safeBytes >= kb -> String.format(Locale.getDefault(), "%.0f KB", safeBytes / kb)
+        else -> "$safeBytes B"
     }
 }
 
@@ -278,6 +297,17 @@ private fun SwipeDeleteApp() {
     }
 
     val trashQueueSet by remember { derivedStateOf { trashQueue.toSet() } }
+
+    val trashTotalBytes by remember(allMedia) {
+        derivedStateOf {
+            if (trashQueue.isEmpty()) {
+                0L
+            } else {
+                val queuedSet = trashQueue.toSet()
+                allMedia.sumOf { if (it.uri in queuedSet) it.sizeBytes else 0L }
+            }
+        }
+    }
 
     val visibleDeck = remember(allMedia, keptUris, trashQueueSet, selectedFolder, selectedType, sortOrder) {
         val filtered = allMedia.filter { item ->
@@ -433,9 +463,7 @@ private fun SwipeDeleteApp() {
                         } else {
                             SortOrder.NEWEST
                         }
-                    },
-                    trashCount = trashQueue.size,
-                    onSendToTrash = ::triggerBatchTrash
+                    }
                 )
 
                 Box(
@@ -452,7 +480,7 @@ private fun SwipeDeleteApp() {
                         visibleDeck.isEmpty() -> {
                             EmptyDeckState(
                                 trashCount = trashQueue.size,
-                                onSendToTrash = ::triggerBatchTrash
+                                trashTotalBytes = trashTotalBytes
                             )
                         }
                         else -> {
@@ -472,6 +500,8 @@ private fun SwipeDeleteApp() {
                 BottomControlsBar(
                     canUndo = undoStack.isNotEmpty(),
                     hasActiveCard = visibleDeck.isNotEmpty() && programmaticSwipe == null,
+                    trashCount = trashQueue.size,
+                    trashTotalBytes = trashTotalBytes,
                     onUndo = ::performUndo,
                     onTrash = {
                         visibleDeck.firstOrNull()?.let { active ->
@@ -482,7 +512,8 @@ private fun SwipeDeleteApp() {
                         visibleDeck.firstOrNull()?.let { active ->
                             programmaticSwipe = active.uri to SwipeDirection.RIGHT
                         }
-                    }
+                    },
+                    onSendToTrash = ::triggerBatchTrash
                 )
             }
         }
@@ -497,9 +528,7 @@ private fun TopFilterBar(
     selectedType: MediaTypeFilter,
     onSelectType: (MediaTypeFilter) -> Unit,
     sortOrder: SortOrder,
-    onToggleSort: () -> Unit,
-    trashCount: Int,
-    onSendToTrash: () -> Unit
+    onToggleSort: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -507,91 +536,58 @@ private fun TopFilterBar(
             .padding(top = 8.dp, bottom = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Row 1: Media type filters, sort toggle, and Send to Trash (N) action
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // Row 1: Full-width media type filters and sort toggle
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                items(MediaTypeFilter.entries) { filter ->
-                    val selected = filter == selectedType
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectType(filter) },
-                        label = {
-                            Text(
-                                text = filter.label,
-                                fontSize = 12.sp,
-                                maxLines = 1
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color.White,
-                            selectedLabelColor = Color.Black,
-                            containerColor = Color(0xFF181B22),
-                            labelColor = Color(0xFFD1D5DB)
-                        ),
-                        border = null
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = false,
-                        onClick = onToggleSort,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.SwapVert,
-                                contentDescription = "Toggle sort order",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = sortOrder.label,
-                                fontSize = 12.sp,
-                                maxLines = 1
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color(0xFF181B22),
-                            labelColor = Color(0xFFD1D5DB),
-                            iconColor = Color(0xFFD1D5DB)
-                        ),
-                        border = null
-                    )
-                }
+            items(MediaTypeFilter.entries) { filter ->
+                val selected = filter == selectedType
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectType(filter) },
+                    label = {
+                        Text(
+                            text = filter.label,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color.White,
+                        selectedLabelColor = Color.Black,
+                        containerColor = Color(0xFF181B22),
+                        labelColor = Color(0xFFD1D5DB)
+                    ),
+                    border = null
+                )
             }
-
-            Button(
-                onClick = onSendToTrash,
-                enabled = trashCount > 0,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = TrashRed,
-                    contentColor = Color.White,
-                    disabledContainerColor = Color(0xFF1C2029),
-                    disabledContentColor = Color(0xFF6B7280)
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "Send to Trash ($trashCount)",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+            item {
+                FilterChip(
+                    selected = false,
+                    onClick = onToggleSort,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = "Toggle sort order",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = sortOrder.label,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = Color(0xFF181B22),
+                        labelColor = Color(0xFFD1D5DB),
+                        iconColor = Color(0xFFD1D5DB)
+                    ),
+                    border = null
                 )
             }
         }
@@ -974,85 +970,128 @@ private fun VideoCardContent(
 private fun BottomControlsBar(
     canUndo: Boolean,
     hasActiveCard: Boolean,
+    trashCount: Int,
+    trashTotalBytes: Long,
     onUndo: () -> Unit,
     onTrash: () -> Unit,
-    onKeep: () -> Unit
+    onKeep: () -> Unit,
+    onSendToTrash: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 36.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(top = 12.dp, bottom = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Undo
-        Surface(
-            shape = CircleShape,
-            color = Color(0xFF181B22),
-            modifier = Modifier.size(54.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 36.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
-                onClick = onUndo,
-                enabled = canUndo,
-                modifier = Modifier.fillMaxSize()
+            // Undo
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFF181B22),
+                modifier = Modifier.size(54.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Replay,
-                    contentDescription = "Undo",
-                    tint = if (canUndo) Color.White else Color(0xFF4B5563),
-                    modifier = Modifier.size(24.dp)
-                )
+                IconButton(
+                    onClick = onUndo,
+                    enabled = canUndo,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Replay,
+                        contentDescription = "Undo",
+                        tint = if (canUndo) Color.White else Color(0xFF4B5563),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            // Queue for Trash
+            Surface(
+                shape = CircleShape,
+                color = if (hasActiveCard) TrashRed.copy(alpha = 0.18f) else Color(0xFF181B22),
+                modifier = Modifier
+                    .size(68.dp)
+                    .border(
+                        width = 1.5.dp,
+                        color = if (hasActiveCard) TrashRed else Color(0xFF272B36),
+                        shape = CircleShape
+                    )
+            ) {
+                IconButton(
+                    onClick = onTrash,
+                    enabled = hasActiveCard,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Queue for Trash",
+                        tint = if (hasActiveCard) TrashRed else Color(0xFF4B5563),
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+
+            // Keep
+            Surface(
+                shape = CircleShape,
+                color = if (hasActiveCard) KeepGreen.copy(alpha = 0.18f) else Color(0xFF181B22),
+                modifier = Modifier
+                    .size(68.dp)
+                    .border(
+                        width = 1.5.dp,
+                        color = if (hasActiveCard) KeepGreen else Color(0xFF272B36),
+                        shape = CircleShape
+                    )
+            ) {
+                IconButton(
+                    onClick = onKeep,
+                    enabled = hasActiveCard,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Keep",
+                        tint = if (hasActiveCard) KeepGreen else Color(0xFF4B5563),
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
             }
         }
 
-        // Queue for Trash
-        Surface(
-            shape = CircleShape,
-            color = if (hasActiveCard) TrashRed.copy(alpha = 0.18f) else Color(0xFF181B22),
-            modifier = Modifier
-                .size(68.dp)
-                .border(
-                    width = 1.5.dp,
-                    color = if (hasActiveCard) TrashRed else Color(0xFF272B36),
-                    shape = CircleShape
-                )
+        AnimatedVisibility(
+            visible = trashCount > 0,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
         ) {
-            IconButton(
-                onClick = onTrash,
-                enabled = hasActiveCard,
-                modifier = Modifier.fillMaxSize()
+            Button(
+                onClick = onSendToTrash,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 14.dp)
+                    .height(48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TrashRed,
+                    contentColor = Color.White
+                )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Queue for Trash",
-                    tint = if (hasActiveCard) TrashRed else Color(0xFF4B5563),
-                    modifier = Modifier.size(32.dp)
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
                 )
-            }
-        }
-
-        // Keep
-        Surface(
-            shape = CircleShape,
-            color = if (hasActiveCard) KeepGreen.copy(alpha = 0.18f) else Color(0xFF181B22),
-            modifier = Modifier
-                .size(68.dp)
-                .border(
-                    width = 1.5.dp,
-                    color = if (hasActiveCard) KeepGreen else Color(0xFF272B36),
-                    shape = CircleShape
-                )
-        ) {
-            IconButton(
-                onClick = onKeep,
-                enabled = hasActiveCard,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Keep",
-                    tint = if (hasActiveCard) KeepGreen else Color(0xFF4B5563),
-                    modifier = Modifier.size(32.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Send to Trash ($trashCount) • ${formatBytes(trashTotalBytes)}",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1062,7 +1101,7 @@ private fun BottomControlsBar(
 @Composable
 private fun EmptyDeckState(
     trashCount: Int,
-    onSendToTrash: () -> Unit
+    trashTotalBytes: Long
 ) {
     Column(
         modifier = Modifier
@@ -1079,7 +1118,7 @@ private fun EmptyDeckState(
         )
         Text(
             text = if (trashCount > 0) {
-                "$trashCount item(s) queued for the 30-day Recycle Bin."
+                "$trashCount item(s) • ${formatBytes(trashTotalBytes)} queued for the 30-day Recycle Bin."
             } else {
                 "No more items match the current filter."
             },
@@ -1087,22 +1126,6 @@ private fun EmptyDeckState(
             fontSize = 14.sp,
             textAlign = TextAlign.Center
         )
-        if (trashCount > 0) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Button(
-                onClick = onSendToTrash,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = TrashRed,
-                    contentColor = Color.White
-                )
-            ) {
-                Text(
-                    text = "Send to Trash ($trashCount)",
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
     }
 }
 
