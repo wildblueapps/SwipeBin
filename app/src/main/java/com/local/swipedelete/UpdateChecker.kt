@@ -31,48 +31,17 @@ object UpdateChecker {
     private const val TARGET_ASSET_NAME = "SwipeBin.apk"
     private const val UPDATE_APK_FILENAME = "SwipeBin-update.apk"
 
-    private const val PREFS_NAME = "swipebin_updater"
-    private const val KEY_BASELINE_UPDATED_AT_MS = "baseline_updated_at_ms"
-    private const val KEY_INSTALLED_ASSET_ID = "installed_asset_id"
-    private const val KEY_PENDING_ASSET_ID = "pending_asset_id"
-    private const val KEY_PENDING_UPDATED_AT_MS = "pending_updated_at_ms"
-    private const val KEY_PENDING_PKG_UPDATE_TIME = "pending_pkg_update_time"
-
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 12_000
     private const val MAX_REDIRECTS = 5
 
     /**
-     * Checks GitHub Releases for a newer SwipeBin.apk asset.
-     * Fails silently and returns null if offline, rate-limited, or up to date.
+     * Checks GitHub Releases for a newer SwipeBin.apk asset by comparing
+     * the release tag build number (e.g. v1.0.21 -> 21) against the installed versionCode.
      */
     suspend fun checkForUpdate(context: Context): AvailableUpdate? = withContext(Dispatchers.IO) {
         runCatching {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val currentPkgUpdateTime = getPackageLastUpdateTime(context)
-
-            // If a previously downloaded update was installed, promote its timestamp/ID as installed.
-            val pendingPkgTime = prefs.getLong(KEY_PENDING_PKG_UPDATE_TIME, 0L)
-            if (pendingPkgTime > 0L && currentPkgUpdateTime > pendingPkgTime) {
-                val installedId = prefs.getLong(KEY_PENDING_ASSET_ID, 0L)
-                val installedUpdatedAt = prefs.getLong(KEY_PENDING_UPDATED_AT_MS, 0L)
-                prefs.edit()
-                    .putLong(KEY_INSTALLED_ASSET_ID, installedId)
-                    .putLong(KEY_BASELINE_UPDATED_AT_MS, maxOf(installedUpdatedAt, currentPkgUpdateTime))
-                    .remove(KEY_PENDING_ASSET_ID)
-                    .remove(KEY_PENDING_UPDATED_AT_MS)
-                    .remove(KEY_PENDING_PKG_UPDATE_TIME)
-                    .apply()
-            }
-
-            // Default baseline on first launch so a freshly installed build doesn't falsely prompt.
-            var baselineMs = prefs.getLong(KEY_BASELINE_UPDATED_AT_MS, 0L)
-            if (baselineMs == 0L) {
-                baselineMs = System.currentTimeMillis()
-                prefs.edit().putLong(KEY_BASELINE_UPDATED_AT_MS, baselineMs).apply()
-            }
-            val effectiveBaselineMs = maxOf(baselineMs, currentPkgUpdateTime)
-            val installedAssetId = prefs.getLong(KEY_INSTALLED_ASSET_ID, 0L)
+            val installedVersionCode = getInstalledVersionCode(context)
 
             val connection = openHttpsConnection(RELEASES_API_URL)
             try {
@@ -84,13 +53,17 @@ object UpdateChecker {
                 val body = connection.inputStream.bufferedReader().use { it.readText() }
                 val releaseJson = JSONObject(body)
                 val tagName = releaseJson.optString("tag_name", "")
-                val assets = releaseJson.optJSONArray("assets") ?: return@runCatching null
+                val remoteVersionCode = parseBuildNumberFromTag(tagName) ?: return@runCatching null
 
+                if (remoteVersionCode <= installedVersionCode) {
+                    return@runCatching null
+                }
+
+                val assets = releaseJson.optJSONArray("assets") ?: return@runCatching null
                 var matchedAsset: JSONObject? = null
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name", "")
-                    if (name.equals(TARGET_ASSET_NAME, ignoreCase = true)) {
+                    if (asset.optString("name", "").equals(TARGET_ASSET_NAME, ignoreCase = true)) {
                         matchedAsset = asset
                         break
                     }
@@ -106,22 +79,14 @@ object UpdateChecker {
                     return@runCatching null
                 }
 
-                val remoteUpdatedAtMs = Instant.parse(updatedAtIso).toEpochMilli()
-                val isNewer = remoteUpdatedAtMs > effectiveBaselineMs &&
-                    (assetId == 0L || assetId != installedAssetId)
-
-                if (isNewer) {
-                    AvailableUpdate(
-                        assetId = assetId,
-                        updatedAtIso = updatedAtIso,
-                        updatedAtMs = remoteUpdatedAtMs,
-                        downloadUrl = downloadUrl,
-                        tagName = tagName,
-                        sizeBytes = sizeBytes
-                    )
-                } else {
-                    null
-                }
+                AvailableUpdate(
+                    assetId = assetId,
+                    updatedAtIso = updatedAtIso,
+                    updatedAtMs = runCatching { Instant.parse(updatedAtIso).toEpochMilli() }.getOrDefault(0L),
+                    downloadUrl = downloadUrl,
+                    tagName = tagName,
+                    sizeBytes = sizeBytes
+                )
             } finally {
                 connection.disconnect()
             }
@@ -142,9 +107,8 @@ object UpdateChecker {
 
             val targetFile = File(context.cacheDir, UPDATE_APK_FILENAME)
             val tempFile = File(context.cacheDir, "$UPDATE_APK_FILENAME.tmp")
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
+            if (tempFile.exists()) tempFile.delete()
+            if (targetFile.exists()) targetFile.delete()
 
             val connection = openHttpsConnectionWithRedirects(update.downloadUrl)
             try {
@@ -190,21 +154,10 @@ object UpdateChecker {
                 connection.disconnect()
             }
 
-            if (targetFile.exists()) {
-                targetFile.delete()
-            }
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()
             }
-
-            // Record pending update so the next launch promotes it once package install succeeds.
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putLong(KEY_PENDING_ASSET_ID, update.assetId)
-                .putLong(KEY_PENDING_UPDATED_AT_MS, update.updatedAtMs)
-                .putLong(KEY_PENDING_PKG_UPDATE_TIME, getPackageLastUpdateTime(context))
-                .apply()
 
             targetFile
         }
@@ -222,6 +175,26 @@ object UpdateChecker {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(installIntent)
+    }
+
+    private fun parseBuildNumberFromTag(tagName: String): Long? {
+        val match = Regex("(\\d+)\\s*$").find(tagName.trim()) ?: return null
+        return match.groupValues[1].toLongOrNull()
+    }
+
+    private fun getInstalledVersionCode(context: Context): Long {
+        return runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            info.longVersionCode
+        }.getOrDefault(0L)
     }
 
     private fun openHttpsConnection(urlString: String): HttpURLConnection {
@@ -257,20 +230,5 @@ object UpdateChecker {
             }
         }
         error("Too many redirects")
-    }
-
-    private fun getPackageLastUpdateTime(context: Context): Long {
-        return runCatching {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    PackageManager.PackageInfoFlags.of(0L)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            }
-            info.lastUpdateTime
-        }.getOrDefault(0L)
     }
 }
