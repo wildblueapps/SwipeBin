@@ -138,17 +138,21 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.VideoFrameDecoder
+import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
@@ -263,6 +267,18 @@ private fun formatDuration(durationMs: Long): String {
     }
 }
 
+@OptIn(UnstableApi::class)
+private fun buildLeanExoPlayer(context: Context): ExoPlayer {
+    val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(2_000, 5_000, 1_000, 1_500)
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .build()
+
+    return ExoPlayer.Builder(context)
+        .setLoadControl(loadControl)
+        .build()
+}
+
 @Composable
 private fun SwipeDeleteApp() {
     val context = LocalContext.current
@@ -308,6 +324,12 @@ private fun SwipeDeleteApp() {
         ImageLoader.Builder(context)
             .components {
                 add(VideoFrameDecoder.Factory())
+            }
+            .allowHardware(true)
+            .memoryCache {
+                MemoryCache.Builder(context)
+                    .maxSizePercent(0.15)
+                    .build()
             }
             .crossfade(false)
             .build()
@@ -549,18 +571,18 @@ private fun SwipeDeleteApp() {
         }
     }
 
-    // Preload the next 3 items at exact screen pixel dimensions for zero-jank 120Hz swipes.
+    // Preload the next item with capped dimensions for smooth swipes and low heap usage.
     val config = LocalConfiguration.current
     val density = LocalDensity.current
     val preloadWidthPx = remember(config.screenWidthDp, density) {
-        with(density) { config.screenWidthDp.dp.roundToPx().coerceAtLeast(720) }
+        with(density) { config.screenWidthDp.dp.roundToPx().coerceAtLeast(720).coerceAtMost(1080) }
     }
     val preloadHeightPx = remember(config.screenHeightDp, density) {
-        with(density) { config.screenHeightDp.dp.roundToPx().coerceAtLeast(1280) }
+        with(density) { config.screenHeightDp.dp.roundToPx().coerceAtLeast(1280).coerceAtMost(1920) }
     }
 
     val upcomingUris = remember(visibleDeck) {
-        visibleDeck.drop(1).take(3).map { it.uri }
+        visibleDeck.drop(1).take(1).map { it.uri }
     }
 
     LaunchedEffect(upcomingUris) {
@@ -1525,52 +1547,8 @@ private fun VideoCardContent(
     targetHeightPx: Int,
     isPlaybackActive: Boolean
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    val exoPlayer = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
-            volume = 0f
-            repeatMode = Player.REPEAT_MODE_ONE
-            playWhenReady = isPlaybackActive
-            setMediaItem(ExoMediaItem.fromUri(uri))
-            prepare()
-        }
-    }
-
-    LaunchedEffect(exoPlayer, isPlaybackActive) {
-        if (isPlaybackActive) {
-            exoPlayer.playWhenReady = true
-            exoPlayer.play()
-        } else {
-            exoPlayer.playWhenReady = false
-            exoPlayer.pause()
-        }
-    }
-
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            exoPlayer.stop()
-            exoPlayer.release()
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, exoPlayer, isPlaybackActive) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> if (isPlaybackActive) exoPlayer.play()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
-        // First-frame thumbnail prevents black flash while decoder starts
+        // First-frame thumbnail stays visible underneath while decoder starts or fullscreen viewer is open
         PhotoCardContent(
             uri = uri,
             imageLoader = imageLoader,
@@ -1578,22 +1556,9 @@ private fun VideoCardContent(
             targetHeightPx = targetHeightPx
         )
 
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                (LayoutInflater.from(ctx).inflate(R.layout.video_player_view, null) as PlayerView).apply {
-                    player = exoPlayer
-                }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
-                }
-            },
-            onRelease = { view ->
-                view.player = null
-            }
-        )
+        if (isPlaybackActive) {
+            ActiveCardVideoPlayer(uri = uri)
+        }
 
         // Subtle muted video indicator
         Box(
@@ -1611,6 +1576,62 @@ private fun VideoCardContent(
             )
         }
     }
+}
+
+@Composable
+private fun ActiveCardVideoPlayer(uri: Uri) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val exoPlayer = remember(uri) {
+        buildLeanExoPlayer(context).apply {
+            volume = 0f
+            repeatMode = Player.REPEAT_MODE_ONE
+            playWhenReady = true
+            setMediaItem(ExoMediaItem.fromUri(uri))
+            prepare()
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> exoPlayer.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            (LayoutInflater.from(ctx).inflate(R.layout.video_player_view, null) as PlayerView).apply {
+                player = exoPlayer
+            }
+        },
+        update = { view ->
+            if (view.player !== exoPlayer) {
+                view.player = exoPlayer
+            }
+        },
+        onRelease = { view ->
+            view.player = null
+        }
+    )
 }
 
 @Composable
@@ -2147,6 +2168,7 @@ private fun FullscreenImageViewer(
     val imageRequest = remember(uri) {
         ImageRequest.Builder(context)
             .data(uri)
+            .size(2048)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .build()
     }
@@ -2264,7 +2286,7 @@ private fun FullscreenVideoViewer(
     var scrubPositionMs by remember(uri) { mutableFloatStateOf(0f) }
 
     val exoPlayer = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
+        buildLeanExoPlayer(context).apply {
             volume = 1f
             repeatMode = Player.REPEAT_MODE_ONE
             playWhenReady = true
