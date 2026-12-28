@@ -34,6 +34,7 @@ data class MediaItem(
     val bucketName: String,
     val type: MediaType,
     val dateAddedSeconds: Long,
+    val sortTimestampMs: Long = 0L,
     val durationMs: Long = 0L,
     val sizeBytes: Long = 0L,
     val relativePath: String = ""
@@ -133,7 +134,7 @@ object MediaRepository {
                 type = MediaType.VIDEO,
                 into = items
             )
-            items.sortByDescending { it.dateAddedSeconds }
+            items.sortByDescending { it.sortTimestampMs }
             items
         }
 
@@ -271,6 +272,7 @@ object MediaRepository {
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
                 MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DATE_TAKEN,
                 MediaStore.MediaColumns.DATE_ADDED,
                 MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.MediaColumns.SIZE,
@@ -281,6 +283,7 @@ object MediaRepository {
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
                 MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DATE_TAKEN,
                 MediaStore.MediaColumns.DATE_ADDED,
                 MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.MediaColumns.SIZE
@@ -305,6 +308,7 @@ object MediaRepository {
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
             val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
             val relativePathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            val dateTakenCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
             val dateAddedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
             val dateModifiedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
             val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
@@ -324,9 +328,27 @@ object MediaRepository {
                     ""
                 }
 
-                val dateAdded = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) else 0L
-                val dateModified = if (dateModifiedCol >= 0) cursor.getLong(dateModifiedCol) else 0L
+                val dateTaken = if (dateTakenCol >= 0 && !cursor.isNull(dateTakenCol)) {
+                    cursor.getLong(dateTakenCol)
+                } else {
+                    0L
+                }
+                val dateAdded = if (dateAddedCol >= 0 && !cursor.isNull(dateAddedCol)) {
+                    cursor.getLong(dateAddedCol)
+                } else {
+                    0L
+                }
+                val dateModified = if (dateModifiedCol >= 0 && !cursor.isNull(dateModifiedCol)) {
+                    cursor.getLong(dateModifiedCol)
+                } else {
+                    0L
+                }
                 val timestamp = if (dateAdded > 0L) dateAdded else dateModified
+                val sortTimestampMs = when {
+                    dateTaken > 0L -> dateTaken
+                    dateModified > 0L -> dateModified * 1_000L
+                    else -> dateAdded * 1_000L
+                }
 
                 val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) {
                     cursor.getLong(sizeCol).coerceAtLeast(0L)
@@ -344,6 +366,7 @@ object MediaRepository {
                         bucketName = bucket,
                         type = type,
                         dateAddedSeconds = timestamp,
+                        sortTimestampMs = sortTimestampMs,
                         durationMs = duration,
                         sizeBytes = sizeBytes,
                         relativePath = relPath
