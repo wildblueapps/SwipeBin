@@ -29,6 +29,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,9 +55,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -64,6 +70,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -75,6 +83,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,9 +93,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -98,6 +111,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -112,6 +127,7 @@ import coil.decode.VideoFrameDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -208,6 +224,18 @@ private fun formatBytes(bytes: Long): String {
     }
 }
 
+private fun formatDuration(durationMs: Long): String {
+    val totalSeconds = durationMs.coerceAtLeast(0L) / 1_000L
+    val hours = totalSeconds / 3_600L
+    val minutes = (totalSeconds % 3_600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.getDefault(), "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.getDefault(), "%d:%02d", minutes, seconds)
+    }
+}
+
 @Composable
 private fun SwipeDeleteApp() {
     val context = LocalContext.current
@@ -230,6 +258,7 @@ private fun SwipeDeleteApp() {
 
     var pendingTrashBatch by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var programmaticSwipe by remember { mutableStateOf<Pair<Uri, SwipeDirection>?>(null) }
+    var fullscreenItem by remember { mutableStateOf<MediaItem?>(null) }
 
     val imageLoader = remember(context) {
         ImageLoader.Builder(context)
@@ -489,8 +518,10 @@ private fun SwipeDeleteApp() {
                                 imageLoader = imageLoader,
                                 targetWidthPx = preloadWidthPx,
                                 targetHeightPx = preloadHeightPx,
+                                isVideoPlaybackActive = fullscreenItem == null,
                                 programmaticSwipe = programmaticSwipe,
                                 onClearProgrammaticSwipe = { programmaticSwipe = null },
+                                onTapActiveCard = { item -> fullscreenItem = item },
                                 onSwiped = ::commitSwipe
                             )
                         }
@@ -517,6 +548,22 @@ private fun SwipeDeleteApp() {
                 )
             }
         }
+    }
+
+    fullscreenItem?.let { item ->
+        FullscreenMediaViewer(
+            item = item,
+            imageLoader = imageLoader,
+            onDismiss = { fullscreenItem = null },
+            onKeep = {
+                fullscreenItem = null
+                commitSwipe(item, SwipeDirection.RIGHT)
+            },
+            onTrash = {
+                fullscreenItem = null
+                commitSwipe(item, SwipeDirection.LEFT)
+            }
+        )
     }
 }
 
@@ -635,8 +682,10 @@ private fun SwipeCardStack(
     imageLoader: ImageLoader,
     targetWidthPx: Int,
     targetHeightPx: Int,
+    isVideoPlaybackActive: Boolean,
     programmaticSwipe: Pair<Uri, SwipeDirection>?,
     onClearProgrammaticSwipe: () -> Unit,
+    onTapActiveCard: (MediaItem) -> Unit,
     onSwiped: (MediaItem, SwipeDirection) -> Unit
 ) {
     val activeItem = deck.first()
@@ -796,13 +845,23 @@ private fun SwipeCardStack(
                             }
                         )
                     }
+                    .pointerInput(activeItem.uri) {
+                        detectTapGestures(
+                            onTap = {
+                                if (!isCommitting && abs(offsetX.value) < 8f && abs(offsetY.value) < 8f) {
+                                    onTapActiveCard(activeItem)
+                                }
+                            }
+                        )
+                    }
             ) {
                 if (activeItem.type == MediaType.VIDEO) {
                     VideoCardContent(
                         uri = activeItem.uri,
                         imageLoader = imageLoader,
                         targetWidthPx = targetWidthPx,
-                        targetHeightPx = targetHeightPx
+                        targetHeightPx = targetHeightPx,
+                        isPlaybackActive = isVideoPlaybackActive
                     )
                 } else {
                     PhotoCardContent(
@@ -886,7 +945,8 @@ private fun VideoCardContent(
     uri: Uri,
     imageLoader: ImageLoader,
     targetWidthPx: Int,
-    targetHeightPx: Int
+    targetHeightPx: Int,
+    isPlaybackActive: Boolean
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -895,9 +955,19 @@ private fun VideoCardContent(
         ExoPlayer.Builder(context).build().apply {
             volume = 0f
             repeatMode = Player.REPEAT_MODE_ONE
-            playWhenReady = true
+            playWhenReady = isPlaybackActive
             setMediaItem(ExoMediaItem.fromUri(uri))
             prepare()
+        }
+    }
+
+    LaunchedEffect(exoPlayer, isPlaybackActive) {
+        if (isPlaybackActive) {
+            exoPlayer.playWhenReady = true
+            exoPlayer.play()
+        } else {
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
         }
     }
 
@@ -908,11 +978,11 @@ private fun VideoCardContent(
         }
     }
 
-    DisposableEffect(lifecycleOwner, exoPlayer) {
+    DisposableEffect(lifecycleOwner, exoPlayer, isPlaybackActive) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> exoPlayer.play()
+                Lifecycle.Event.ON_RESUME -> if (isPlaybackActive) exoPlayer.play()
                 else -> Unit
             }
         }
@@ -1126,6 +1196,510 @@ private fun EmptyDeckState(
             fontSize = 14.sp,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+@Composable
+private fun FullscreenMediaViewer(
+    item: MediaItem,
+    imageLoader: ImageLoader,
+    onDismiss: () -> Unit,
+    onKeep: () -> Unit,
+    onTrash: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val density = LocalDensity.current
+        val dismissThresholdPx = remember(density) { with(density) { 140.dp.toPx() } }
+        val dismissOffsetY = remember(item.uri) { Animatable(0f) }
+
+        val dismissProgress = (dismissOffsetY.value / dismissThresholdPx).coerceIn(0f, 1f)
+        val backdropAlpha = (1f - dismissProgress * 0.45f).coerceIn(0.45f, 1f)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = backdropAlpha))
+        ) {
+            if (item.type == MediaType.VIDEO) {
+                FullscreenVideoViewer(
+                    uri = item.uri,
+                    dismissOffsetY = dismissOffsetY,
+                    dismissThresholdPx = dismissThresholdPx,
+                    onDismiss = onDismiss,
+                    onKeep = onKeep,
+                    onTrash = onTrash
+                )
+            } else {
+                FullscreenImageViewer(
+                    uri = item.uri,
+                    imageLoader = imageLoader,
+                    dismissOffsetY = dismissOffsetY,
+                    dismissThresholdPx = dismissThresholdPx,
+                    onDismiss = onDismiss
+                )
+
+                // Subtle bottom Keep / Trash quick actions for image mode
+                FullscreenBottomDecisionRow(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                            )
+                        )
+                        .navigationBarsPadding()
+                        .padding(horizontal = 40.dp, vertical = 20.dp),
+                    onTrash = onTrash,
+                    onKeep = onKeep
+                )
+            }
+
+            // Top close button (X)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close full-screen viewer",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenImageViewer(
+    uri: Uri,
+    imageLoader: ImageLoader,
+    dismissOffsetY: Animatable<Float, *>,
+    dismissThresholdPx: Float,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var scale by remember(uri) { mutableFloatStateOf(1f) }
+    var offset by remember(uri) { mutableStateOf(Offset.Zero) }
+    var dismissed by remember(uri) { mutableStateOf(false) }
+
+    val imageRequest = remember(uri) {
+        ImageRequest.Builder(context)
+            .data(uri)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(uri) {
+                detectTapGestures(
+                    onDoubleTap = { tapOffset ->
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            val targetScale = 2.5f
+                            val centerX = size.width / 2f
+                            val centerY = size.height / 2f
+                            val maxX = (size.width * (targetScale - 1f)) / 2f
+                            val maxY = (size.height * (targetScale - 1f)) / 2f
+                            scale = targetScale
+                            offset = Offset(
+                                x = ((centerX - tapOffset.x) * (targetScale - 1f)).coerceIn(-maxX, maxX),
+                                y = ((centerY - tapOffset.y) * (targetScale - 1f)).coerceIn(-maxY, maxY)
+                            )
+                        }
+                    }
+                )
+            }
+            .pointerInput(uri) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    if (dismissed) return@detectTransformGestures
+                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                    if (nextScale > 1.01f || scale > 1.01f) {
+                        scale = nextScale
+                        if (nextScale <= 1.01f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            val maxX = (size.width * (nextScale - 1f)) / 2f
+                            val maxY = (size.height * (nextScale - 1f)) / 2f
+                            offset = Offset(
+                                x = (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                y = (offset.y + pan.y).coerceIn(-maxY, maxY)
+                            )
+                        }
+                        if (dismissOffsetY.value != 0f) {
+                            scope.launch { dismissOffsetY.snapTo(0f) }
+                        }
+                    } else {
+                        val nextY = (dismissOffsetY.value + pan.y).coerceAtLeast(0f)
+                        scope.launch { dismissOffsetY.snapTo(nextY) }
+                        if (nextY >= dismissThresholdPx) {
+                            dismissed = true
+                            onDismiss()
+                        }
+                    }
+                }
+            }
+            .pointerInput(uri) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        if (event.changes.all { !it.pressed } && !dismissed && dismissOffsetY.value > 0f) {
+                            scope.launch {
+                                dismissOffsetY.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = imageRequest,
+            imageLoader = imageLoader,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y + dismissOffsetY.value
+                }
+        )
+    }
+}
+
+@Composable
+private fun FullscreenVideoViewer(
+    uri: Uri,
+    dismissOffsetY: Animatable<Float, *>,
+    dismissThresholdPx: Float,
+    onDismiss: () -> Unit,
+    onKeep: () -> Unit,
+    onTrash: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+
+    var isPlaying by remember(uri) { mutableStateOf(true) }
+    var isMuted by remember(uri) { mutableStateOf(false) }
+    var userPaused by remember(uri) { mutableStateOf(false) }
+    var durationMs by remember(uri) { mutableLongStateOf(0L) }
+    var positionMs by remember(uri) { mutableLongStateOf(0L) }
+    var isScrubbing by remember(uri) { mutableStateOf(false) }
+    var scrubPositionMs by remember(uri) { mutableFloatStateOf(0f) }
+
+    val exoPlayer = remember(uri) {
+        ExoPlayer.Builder(context).build().apply {
+            volume = 1f
+            repeatMode = Player.REPEAT_MODE_ONE
+            playWhenReady = true
+            setMediaItem(ExoMediaItem.fromUri(uri))
+            prepare()
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val dur = exoPlayer.duration
+                if (dur > 0L) {
+                    durationMs = dur
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> if (!userPaused) exoPlayer.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(exoPlayer, isScrubbing) {
+        while (true) {
+            if (!isScrubbing) {
+                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration
+                if (dur > 0L) {
+                    durationMs = dur
+                }
+            }
+            delay(200L)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(uri) {
+                detectVerticalDragGestures(
+                    onDragCancel = {
+                        scope.launch {
+                            dismissOffsetY.animateTo(
+                                0f,
+                                spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                        }
+                    },
+                    onDragEnd = {
+                        if (dismissOffsetY.value >= dismissThresholdPx) {
+                            onDismiss()
+                        } else {
+                            scope.launch {
+                                dismissOffsetY.animateTo(
+                                    0f,
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        val nextY = (dismissOffsetY.value + dragAmount).coerceAtLeast(0f)
+                        scope.launch { dismissOffsetY.snapTo(nextY) }
+                    }
+                )
+            }
+    ) {
+        AndroidView(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationY = dismissOffsetY.value },
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(R.layout.fullscreen_video_player_view, null) as PlayerView).apply {
+                    player = exoPlayer
+                }
+            },
+            update = { view ->
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
+            },
+            onRelease = { view ->
+                view.player = null
+            }
+        )
+
+        // Bottom controls overlay: seekbar, elapsed/total time, play/pause, mute, and Keep/Trash
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                    )
+                )
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val maxDuration = durationMs.coerceAtLeast(1L).toFloat()
+            val sliderValue = if (isScrubbing) {
+                scrubPositionMs.coerceIn(0f, maxDuration)
+            } else {
+                positionMs.toFloat().coerceIn(0f, maxDuration)
+            }
+
+            Slider(
+                value = sliderValue,
+                onValueChange = { value ->
+                    isScrubbing = true
+                    scrubPositionMs = value
+                },
+                onValueChangeFinished = {
+                    val target = scrubPositionMs.toLong()
+                    exoPlayer.seekTo(target)
+                    positionMs = target
+                    isScrubbing = false
+                },
+                valueRange = 0f..maxDuration,
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Color.White,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (isPlaying) {
+                                userPaused = true
+                                exoPlayer.pause()
+                            } else {
+                                userPaused = false
+                                exoPlayer.play()
+                            }
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "${formatDuration(if (isScrubbing) scrubPositionMs.toLong() else positionMs)} / ${formatDuration(durationMs)}",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        isMuted = !isMuted
+                        exoPlayer.volume = if (isMuted) 0f else 1f
+                    },
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute" else "Mute",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            FullscreenBottomDecisionRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                onTrash = onTrash,
+                onKeep = onKeep
+            )
+        }
+    }
+}
+
+@Composable
+private fun FullscreenBottomDecisionRow(
+    modifier: Modifier = Modifier,
+    onTrash: () -> Unit,
+    onKeep: () -> Unit
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = TrashRed.copy(alpha = 0.2f),
+            modifier = Modifier
+                .size(56.dp)
+                .border(1.5.dp, TrashRed, CircleShape)
+        ) {
+            IconButton(
+                onClick = onTrash,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Queue for Trash",
+                    tint = TrashRed,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+
+        Surface(
+            shape = CircleShape,
+            color = KeepGreen.copy(alpha = 0.2f),
+            modifier = Modifier
+                .size(56.dp)
+                .border(1.5.dp, KeepGreen, CircleShape)
+        ) {
+            IconButton(
+                onClick = onKeep,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Keep",
+                    tint = KeepGreen,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
     }
 }
 
