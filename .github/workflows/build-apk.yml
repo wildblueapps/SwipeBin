@@ -36,6 +36,8 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: latest
-          name: SwipeBin (Latest)
+          tag_name: v1.0.${{ github.run_number }}
+          name: SwipeBin v1.0.${{ github.run_number }}
           files: app/build/outputs/apk/debug/SwipeBin.apk
+          generate_release_notes: true
+          make_latest: "true"
