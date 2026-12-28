@@ -544,8 +544,8 @@ private fun SwipeDeleteApp() {
                 }
         }
         when (sortOrder) {
-            SortOrder.NEWEST -> filtered.sortedByDescending { it.dateAddedSeconds }
-            SortOrder.OLDEST -> filtered.sortedBy { it.dateAddedSeconds }
+            SortOrder.NEWEST -> filtered.sortedByDescending { it.sortTimestampMs }
+            SortOrder.OLDEST -> filtered.sortedBy { it.sortTimestampMs }
         }
     }
 
