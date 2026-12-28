@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +69,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -76,6 +78,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -259,6 +262,10 @@ private fun SwipeDeleteApp() {
     var pendingTrashBatch by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var programmaticSwipe by remember { mutableStateOf<Pair<Uri, SwipeDirection>?>(null) }
     var fullscreenItem by remember { mutableStateOf<MediaItem?>(null) }
+    var availableUpdate by remember { mutableStateOf<AvailableUpdate?>(null) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableStateOf<Float?>(null) }
+    var updateDownloadError by remember { mutableStateOf<String?>(null) }
 
     val imageLoader = remember(context) {
         ImageLoader.Builder(context)
@@ -301,6 +308,7 @@ private fun SwipeDeleteApp() {
         if (!permissionGranted) {
             permissionLauncher.launch(requiredMediaPermissions())
         }
+        availableUpdate = UpdateChecker.checkForUpdate(context)
     }
 
     LaunchedEffect(permissionGranted) {
@@ -562,6 +570,49 @@ private fun SwipeDeleteApp() {
             onTrash = {
                 fullscreenItem = null
                 commitSwipe(item, SwipeDirection.LEFT)
+            }
+        )
+    }
+
+    availableUpdate?.let { update ->
+        UpdateAvailableDialog(
+            update = update,
+            isDownloading = isDownloadingUpdate,
+            downloadProgress = updateDownloadProgress,
+            errorMessage = updateDownloadError,
+            onDismiss = {
+                if (!isDownloadingUpdate) {
+                    availableUpdate = null
+                    updateDownloadError = null
+                }
+            },
+            onDownloadAndInstall = {
+                if (!isDownloadingUpdate) {
+                    isDownloadingUpdate = true
+                    updateDownloadProgress = null
+                    updateDownloadError = null
+                    scope.launch {
+                        val result = UpdateChecker.downloadApk(
+                            context = context,
+                            update = update,
+                            onProgress = { progress -> updateDownloadProgress = progress }
+                        )
+                        isDownloadingUpdate = false
+                        result.onSuccess { apkFile ->
+                            availableUpdate = null
+                            updateDownloadProgress = null
+                            runCatching {
+                                UpdateChecker.launchInstaller(context, apkFile)
+                            }.onFailure { err ->
+                                snackbarHostState.showSnackbar(
+                                    "Unable to open installer: ${err.localizedMessage ?: "error"}"
+                                )
+                            }
+                        }.onFailure { err ->
+                            updateDownloadError = err.localizedMessage ?: "Download failed"
+                        }
+                    }
+                }
             }
         )
     }
@@ -1701,6 +1752,113 @@ private fun FullscreenBottomDecisionRow(
             }
         }
     }
+}
+
+@Composable
+private fun UpdateAvailableDialog(
+    update: AvailableUpdate,
+    isDownloading: Boolean,
+    downloadProgress: Float?,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onDownloadAndInstall: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF161922),
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD1D5DB),
+        title = {
+            Text(
+                text = "Update available",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val details = buildString {
+                    append("A newer SwipeBin.apk build is ready")
+                    if (update.tagName.isNotBlank()) {
+                        append(" (${update.tagName})")
+                    }
+                    if (update.sizeBytes > 0L) {
+                        append(" • ${formatBytes(update.sizeBytes)}")
+                    }
+                    append(".")
+                }
+                Text(
+                    text = details,
+                    fontSize = 14.sp,
+                    color = Color(0xFFD1D5DB)
+                )
+
+                if (isDownloading) {
+                    if (downloadProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color.White,
+                            trackColor = Color(0xFF272B36)
+                        )
+                        Text(
+                            text = "Downloading… ${(downloadProgress * 100).toInt()}%",
+                            fontSize = 12.sp,
+                            color = Color(0xFF9CA3AF)
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color.White,
+                            trackColor = Color(0xFF272B36)
+                        )
+                        Text(
+                            text = "Downloading…",
+                            fontSize = 12.sp,
+                            color = Color(0xFF9CA3AF)
+                        )
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        fontSize = 12.sp,
+                        color = TrashRed
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDownloadAndInstall,
+                enabled = !isDownloading,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color.Black,
+                    disabledContainerColor = Color(0xFF272B36),
+                    disabledContentColor = Color(0xFF9CA3AF)
+                )
+            ) {
+                Text(
+                    text = if (isDownloading) "Downloading…" else "Download & Install",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isDownloading
+            ) {
+                Text(
+                    text = "Later",
+                    color = if (isDownloading) Color(0xFF4B5563) else Color(0xFF9CA3AF)
+                )
+            }
+        }
+    )
 }
 
 @Composable
