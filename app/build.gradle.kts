@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val buildVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+val buildVersionName = (project.findProperty("versionName") as String?) ?: "1.0"
+
 android {
     namespace = "com.local.swipedelete"
     compileSdk = 35
@@ -12,8 +15,8 @@ android {
         applicationId = "com.local.swipedelete"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = buildVersionCode
+        versionName = buildVersionName
     }
 
     buildTypes {
