@@ -34,6 +34,7 @@ jobs:
           mkdir -p ~/.android
           printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > ~/.android/debug.keystore
           ls -lh ~/.android/debug.keystore
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep "SHA256:"
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon -PversionCode=${{ github.run_number }} -PversionName=1.0.${{ github.run_number }}
